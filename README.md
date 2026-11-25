@@ -55,6 +55,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */5 * * * * /path/to/repo/scripts/check-logs.sh >> /tmp/shortlink-cron.log 2>&1
 ```
 
+<<<<<<< HEAD
 ## CI/CD & Azure Deployment
 
 1. **Continuous Integration (`ci.yml`):** Run on pull requests and pushes to verify Java compilation/tests, validate Compose syntax (`docker compose config -q`), and confirm the Docker image builds cleanly.
