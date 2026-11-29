@@ -1,70 +1,129 @@
-# Shortlink Service
+# ShortLink Service
 
-A containerized Java 21 service backed by Redis, orchestrated with Docker Compose, monitored via scheduled log checks, and structured for CI/CD deployment on Azure (via GitHub Student Developer Pack) or AWS.
+A URL shortener built with **Spring Boot 3 and Java 21**, shipped through a fully automated **CI/CD pipeline to Microsoft Azure**. A push to `main` is built, tested, security-scanned, published to a private registry, deployed to a VM and health-checked, with no manual steps and an automatic rollback if the new version is unhealthy.
+
+The application is deliberately small. The point of the project is the delivery pipeline around it.
+
+![CI/CD architecture](docs/CI_CD_Architecture.png)
+
+---
+
+## Highlights
+
+- **Two-stage pipeline.** CI (`ci.yml`) validates every push and pull request. CD (`deploy.yml`) starts only after CI succeeds on `main`.
+- **Shift-left security.** Trivy scans the container image and fails the build on fixable CRITICAL or HIGH vulnerabilities.
+- **Keyless Azure access.** GitHub authenticates to Azure with OIDC federation. No passwords or service-principal secrets are stored, and only the `main` branch is allowed to deploy.
+- **Immutable releases.** Each image is tagged with the commit SHA, so every deployment maps to exactly one commit.
+- **No open SSH.** The pipeline triggers the deployment through `az vm run-command`, so port 22 stays closed.
+- **Least-privilege VM.** The VM pulls images using a managed identity that holds only the `AcrPull` role.
+- **Self-healing deploys.** The deploy script polls `/actuator/health`. If the new container is unhealthy, it rolls back to the last known good image.
+- **Low cost.** Runs on Azure free-tier resources (Standard Container Registry and a B2ats v2 VM) and is torn down after use.
 
 ## Architecture
 
-* **Application (`app`):** Java 21 runtime built via a multi-stage Dockerfile and executed as a non-root user on port `8080`.
-* **Cache / Store (`db`):** Redis 8 Alpine configured with `256mb` memory limit (`allkeys-lru`), AOF persistence (`--appendonly yes`), and a named volume (`redis_data:/data`).
-* **Networking:** Services communicate over a dedicated bridge network (`shortlink-net`).
-* **Observability:** A host-side `cron` job runs [`scripts/check-logs.sh`](scripts/check-logs.sh) at regular intervals to scan recent container logs for error keywords.
+```
+Developer ──push──▶ GitHub ──▶ GitHub Actions
+                                  │
+        CI:  test → compose validate → build → Trivy scan
+                                  │ (scan passed)
+        CD:  OIDC login → build image → push to ACR (tag = commit SHA)
+                                  │
+                   az vm run-command  ──▶  Azure Linux VM
+                                              │ managed identity
+                                              ├─ pull image from ACR
+                                              ├─ docker compose up -d
+                                              └─ health check → success │ rollback
+```
 
-## Environment Variables
+| Layer | Technology |
+|---|---|
+| Application | Spring Boot 3.3, Java 21, Spring Web, Spring Data JPA, Bean Validation |
+| Persistence | H2 (runtime) |
+| Observability | Spring Boot Actuator (`/actuator/health`) |
+| Containers | Multi-stage Dockerfile, non-root runtime user, Docker Compose |
+| CI | GitHub Actions, Maven, Trivy (SonarCloud planned) |
+| Registry | Azure Container Registry |
+| Hosting | Azure Linux VM, Docker Engine |
+| Identity | GitHub OIDC federation (CI to Azure), managed identity (VM to ACR) |
 
-| Variable | Default / Example | Description |
-| :--- | :--- | :--- |
-| `SPRING_DATA_REDIS_HOST` | `db` | Redis service hostname on `shortlink-net` |
-| `SPRING_DATA_REDIS_PORT` | `6379` | Redis service port |
-| `SERVER_PORT` | `8080` | Application HTTP port |
+## Pipeline in detail
 
-## Local Development
+### CI (`.github/workflows/ci.yml`)
+1. Check out the code and set up JDK 21 with Maven caching.
+2. Compile and run tests (`mvn test-compile test`).
+3. Validate the Compose file and build the image.
+4. Scan the image with Trivy and fail on fixable CRITICAL or HIGH findings.
 
-Validate configuration and start the stack:
+### CD (`.github/workflows/deploy.yml`)
+1. Triggered by `workflow_run` once CI has completed successfully on `main`.
+2. Log in to Azure with OIDC and log in to ACR.
+3. Build the image with Buildx and push it as `<registry>/shortlink-service:<commit-sha>`.
+4. Run `deploy/remote-deploy.sh` on the VM via `az vm run-command`.
+5. The script pulls the image, restarts the stack, waits for a healthy `/actuator/health`, and records the new tag as the last known good version. On failure it redeploys the previous tag.
+
+### Security model
+| Concern | Approach |
+|---|---|
+| Cloud credentials in CI | None stored; short-lived OIDC tokens |
+| Who may deploy | Federated credential scoped to `repo:<owner>/<repo>:ref:refs/heads/main` |
+| What the VM may do | Pull from the registry only (`AcrPull`) |
+| Network exposure | SSH closed; only the application port is open |
+| Image supply chain | Base images pinned by digest; Trivy gate in CI |
+
+## Run locally
+
+Requirements: Docker with Compose.
 
 ```bash
-docker compose config
-docker compose up -d --build
+git clone https://github.com/Yash-Puranik/url-shortener.git
+cd url-shortener
+docker compose up --build
 ```
 
-Inspect service health and logs:
+Check that it is running:
 
 ```bash
-docker compose ps
-docker compose logs -f
+curl http://localhost:8080/actuator/health
 ```
 
-Stop containers while preserving the `redis_data` volume:
+Run the tests without Docker:
 
 ```bash
-docker compose down
+mvn test
 ```
 
-## Scheduled Log Monitoring
+## Repository layout
 
-Configure `PROJECT_DIR` in [`scripts/check-logs.sh`](scripts/check-logs.sh), ensure `LF` line endings, and enable execution:
-
-```bash
-chmod +x scripts/check-logs.sh
+```
+.
+├── .github/workflows/
+│   ├── ci.yml              # build, test, scan
+│   └── deploy.yml          # push to ACR and deploy to the VM
+├── deploy/
+│   └── remote-deploy.sh    # runs on the VM: pull, restart, health check, rollback
+├── src/                    # Spring Boot application
+├── Dockerfile              # multi-stage build, non-root runtime
+├── docker-compose.yml      # app + Redis stack
+└── pom.xml
 ```
 
-Schedule via `crontab -e`:
+## Azure setup (one-time)
 
-```cron
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Provisioned once and then driven entirely by the pipeline:
 
-*/5 * * * * /path/to/repo/scripts/check-logs.sh >> /tmp/shortlink-cron.log 2>&1
-```
+- Resource group, Standard Container Registry and a Linux VM with Docker
+- A system-assigned managed identity on the VM with the `AcrPull` role on the registry
+- A GitHub OIDC app registration with a federated credential for `main`, holding `AcrPush` on the registry and permission to run commands on the VM
+- Repository secrets: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`
 
-<<<<<<< HEAD
-## CI/CD & Azure Deployment
+## Roadmap
 
-1. **Continuous Integration (`ci.yml`):** Run on pull requests and pushes to verify Java compilation/tests, validate Compose syntax (`docker compose config -q`), and confirm the Docker image builds cleanly.
-2. **Continuous Deployment (`deploy.yml`):**
-   * **Option A — Azure App Service (Containers):** Push the built image to a registry (such as Docker Hub or Azure Container Registry) and deploy to a Linux Azure App Service container using `azure/login` and `azure/webapps-deploy`.
-   * **Option B — Azure Linux VM + Docker Compose:** SSH into an Azure Ubuntu/Linux VM from GitHub Actions using secrets, update the repository/image, run `docker compose up -d --build`, and keep [`scripts/check-logs.sh`](scripts/check-logs.sh) scheduled via `cron`.
+- Integrate Redis as a caching layer for redirects (the container is provisioned and health-gated in Compose; the application integration is planned)
+- Enable the SonarCloud quality gate in CI
+- Scan and push the exact same image in CD, so the scanned artifact is the deployed artifact
+- Infrastructure as Code (Bicep or Terraform) for the Azure resources
 
-## Alternative AWS Deployment Roadmap
+## Note on hosting
 
-1. **Single-Host Baseline (EC2):** Provision an EC2 instance (`t3.small` or higher), restrict security group ingress (SSH to trusted IPs; HTTP/HTTPS as needed), install Docker and Compose, deploy with `docker compose up -d --build`, and schedule [`scripts/check-logs.sh`](scripts/check-logs.sh).
-2. **Hardening & Observability:** Place a reverse proxy or Application Load Balancer with TLS in front of the service, forward logs to CloudWatch, and configure SNS alerts and log/volume retention.
-3. **Horizontal Scale & Managed State:** Transition compute to Amazon ECS behind an ALB, offload caching to Amazon ElastiCache, and introduce Amazon RDS if relational persistence becomes required.
+This project was deployed to Azure to demonstrate the pipeline end to end. The cloud resources are deleted after demonstration to avoid cost, so there is no permanent public URL.
+
