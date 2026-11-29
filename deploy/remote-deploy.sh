@@ -7,7 +7,7 @@ COMPOSE_B64="$2"
 ACR_NAME="$3"
 
 APP_DIR="/opt/shortlink-service"
-HEALTH_URL="http://localhost:8080/actuator/health" # needs Spring Boot Actuator
+HEALTH_URL="http://localhost:8080/" # needs Spring Boot Actuator
 LAST_GOOD_FILE="$APP_DIR/last_good_image"
 
 # run-command may start without HOME set; az and docker both store credentials there
