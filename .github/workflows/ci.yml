@@ -1,36 +1,60 @@
 name: CI
 
 on:
-    push:
-        branches: [ main, test_ci ]
-    pull_request:
-        branches: [ main ]
+  push:
+    branches: [main, test_ci]
+  pull_request:
+    branches: [main]
 
 permissions:
-    contents: read
+  contents: read
+
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-    build:
-        runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
-        steps:
-        - name: Checkout Repository
-          uses: actions/checkout@v4
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven 
 
-        - name: Set up JDK 21
-          uses: actions/setup-java@v3
-          with:
-            distribution: temurin
-            java-version: 21
+      - name: Compile and run tests
+        run: mvn -B test-compile test
 
-        - name: Compile and run tests
-          run: mvn -B test-compile test
+      #- name: Sonar scan
+       # uses: SonarSource/sonarqube-scan-action@v5.0.0
+        #env:
+         # SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        #with:
+         # args: -Dsonar.qualitygate.wait=true
 
-        - name: Setup Docker BuildX
-          uses: docker/setup-buildx-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-        - name: Validate Compose configuration
-          run: docker compose config -q
+      - name: Validate Compose configuration
+        run: docker compose config -q
 
-        - name: Build services with Compose
-          run: docker compose build
+      - name: Build services with Compose
+        run: docker compose build
+
+      - name: Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: shortlink-service:latest
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true 
+          exit-code: "1"
