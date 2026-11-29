@@ -76,7 +76,7 @@ jobs:
       - name: Deploy on VM, verify health, roll back on failure
         run: |
           IMAGE="${ACR_NAME}.azurecr.io/${IMAGE_NAME}:${IMAGE_TAG}"
-          COMPOSE_B64=$(base64 -w0 docker-compose.yml)
+          COMPOSE_B64=$(base64 -w0 compose.yml)
 
           OUTPUT=$(az vm run-command invoke \
             --resource-group "$AZURE_RESOURCE_GROUP" \
