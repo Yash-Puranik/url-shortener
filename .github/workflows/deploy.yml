@@ -16,7 +16,7 @@ concurrency:
 
 env:
   AZURE_RESOURCE_GROUP: rg-shortlink
-  ACR_NAME: shortlinkacr001 
+  ACR_NAME: shortlinkyash001 
   VM_NAME: vm-shortlink
   IMAGE_NAME: shortlink-service
   IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
