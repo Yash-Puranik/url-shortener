@@ -1,4 +1,4 @@
-# ShortLink Service
+# ShortLink Service#
 
 A URL shortener built with **Spring Boot 3 and Java 21**, shipped through a fully automated **CI/CD pipeline to Microsoft Azure**. A push to `main` is built, tested, security-scanned, published to a private registry, deployed to a VM and health-checked, with no manual steps and an automatic rollback if the new version is unhealthy.
 
